@@ -77,7 +77,10 @@ public static class PzaFuzzUi
                 default:
                     // written by hand: values of the wrong JSON kind (numbers, arrays, nesting bombs) and duplicate keys get in too
                     var parts = new List<string>();
-                    foreach (var s in g.Settings) if (fz.Chance(0.7)) parts.Add(Js(s.Key) + ":" + (fz.Chance(0.85) ? Js(ValueText(fz, s)) : fz.JsonValue()));
+                    // about a dozen settings a file whatever the mod's size (2026-11-28: at 0.7 a file of PZA's Post-FX's 99 settings nearly always
+                    // held a value that refuses the whole file, so the per-slider rules below never ran at the mutation check's quarter scale)
+                    double pick = Math.Min(0.7, 12.0 / Math.Max(1, g.Settings.Count));
+                    foreach (var s in g.Settings) if (fz.Chance(pick)) parts.Add(Js(s.Key) + ":" + (fz.Chance(0.85) ? Js(ValueText(fz, s)) : fz.JsonValue()));
                     for (int i = fz.Int(0, 3); i > 0; i--) parts.Add(Js(fz.Chance(0.5) ? fz.Word() : fz.Text(20)) + ":" + Js(fz.Text(20)));
                     if (fz.Chance(0.1) && parts.Count > 0) parts.Add(fz.Pick(parts));
                     body = "{" + string.Join(fz.Pick(new[] { ",", ", ", ",\r\n  " }), parts) + "}";
