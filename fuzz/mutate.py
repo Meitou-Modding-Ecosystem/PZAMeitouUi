@@ -185,6 +185,13 @@ def main():
                 try:
                     open(p, "w", encoding="utf-8", newline="\r\n" if crlf else "\n").write(mutated)
                     res, last, dt = run(work, name, md, out, scale, m["targets"])
+                    # 2026-11-30: a run that broke before its targets ran (a runtime file still held by the last mutant's process:
+                    # Copy-Item IOException) says nothing about the mutant; run it again, at most twice, after a pause. A kill or a
+                    # survivor is never re-run, and an ERROR that keeps coming stays an ERROR (it still fails the check).
+                    for _ in range(2):
+                        if res != "ERROR" or "no target ran" in last or "name no fuzz target" in last: break
+                        time.sleep(5)
+                        res, last, dt = run(work, name, md, out, scale, m["targets"])
                 finally:
                     open(p, "wb").write(orig_bytes)
                 verdict = {"FAIL": "KILLED", "PASS": "SURVIVED"}.get(res, res)
