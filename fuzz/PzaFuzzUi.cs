@@ -188,6 +188,10 @@ public static class PzaFuzzUi
     /// <summary>The shared library's own targets (text wrap, the font reader and the real fonts).</summary>
     public static PzaFuzz.TargetDef[] Library(int cases = 2000) =>
     [
+        new("uihostshape", cases * 2, PzaFuzzHostShape.Run, fz =>
+        {   // a rule that never fires is a failed test: the host's own member, a sub-object's and a miss must all have come up
+            foreach (var c in new[] { "own", "sub", "none" }) fz.Expect(fz.Counted(c) > 0, "the host shape never saw: " + c);
+        }),
         new("fit.charwrap", cases * 2, fz =>
         {
             // mostly words and spaces, with widths near the words' lengths (a wide row hides nothing)

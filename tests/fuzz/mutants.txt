@@ -82,3 +82,16 @@ i + 1 < line.Length ? char.ConvertToUtf32
         while (n > 0 && Width(text[..n].TrimEnd() + "...") > width) n--;
         return text[..Math.Min(text.Length, n + 1)].TrimEnd() + "...";
 >>>
+
+@@ UI-hostshape-ambiguous | PZAMeitouUi\src\PzaHostShape.cs | uihostshape | two different sub-objects with the same member shape: the first is taken, a guess
+<<<
+            if (found is not null && found.DeclaringType != m.DeclaringType) { via = null; return null; }
+===
+>>>
+
+@@ UI-hostshape-hostof | PZAMeitouUi\src\PzaHostShape.cs | uihostshape | HostOf takes any field of the sub-object, not only one that holds the host
+<<<
+                if (host.IsAssignableFrom(f.FieldType) && f.GetValue(instance) is { } h) return h;
+===
+                if (f.GetValue(instance) is { } h) return h;
+>>>
