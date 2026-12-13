@@ -7,8 +7,10 @@
 // World. PzaSession binds every shape, so one build runs on 0.20.1 through the newest nightly:
 //   Bind(owner)  a getter for owner.Session: the old WorldSession field as a field ref, else a field or property whose type WorldSession
 //                derives from, compiled once; it answers null when the session is not a WorldSession (a replica).
-//   Tick()       the control tick to patch: WorldSession.Tick() wherever it is declared. Patch it with an `object __instance` postfix and
-//                cast (`__instance as WorldSession`): Harmony refuses a WorldSession-typed __instance on ClientSession.Tick (ArgumentException).
+//   Tick()       the control tick to patch: WorldSession.Tick() as its DECLARING type has it. Harmony refuses a method reflected through a
+//                subclass ("You can only patch implemented methods/constructors. Patch the declared method ClientSession::Tick", the
+//                ArgumentException CATS logged on 2026-12-12). Patch it with an `object __instance` postfix and cast (`as WorldSession`).
+using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using HarmonyLib;
@@ -52,7 +54,11 @@ public static class PzaSession
     }
 
     /// <summary>The control tick: WorldSession.Tick() as WorldSession declares or inherits it (ClientSession.Tick on 0.27.1 nightlies).</summary>
-    public static MethodInfo? Tick() => AccessTools.Method(typeof(WorldSession), "Tick", Type.EmptyTypes);
+    public static MethodInfo? Tick() => Declared(AccessTools.Method(typeof(WorldSession), "Tick", Type.EmptyTypes));
+
+    /// <summary>A method as its declaring type reflects it (what Harmony patches), or null.</summary>
+    public static MethodInfo? Declared(MethodInfo? m) =>
+        m?.DeclaringType is { } t && t != m.ReflectedType ? AccessTools.DeclaredMethod(t, m.Name, m.GetParameters().Select(p => p.ParameterType).ToArray()) ?? m : m;
 
     static PzaSessionGetter Compile(Type owner, Func<Expression, Expression> member)
     {
