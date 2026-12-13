@@ -110,7 +110,7 @@ public static class PzaFitCheck
                 var at = new Vector2(t.Bounds.X + t.Bounds.Width / 2, t.Bounds.Y + t.Bounds.Height / 2);
                 if (Environment.GetEnvironmentVariable("PZA_FIT_DEBUG") == "1")
                     Console.WriteLine($"    click {tab} at {at} hit={host.HitTest(at)?.Control.Name} captures={host.CapturesPointer} tab={t.Bounds} last={string.Join(";", host.LastFrame.First(f => f.Id == window.Id).Controls.Where(c => c.Name == tab || c.Name == "Toggle").Select(c => c.Name + c.Bounds))}");
-                host.PointerDown(at); host.PointerUp();
+                PzaCheckInput.Click(host, at);   // the release over the tab (Meitou 0.27.1-nightly.20261210.2+ acts on it)
                 PzaUi.Frame(host, W, H); Arrange(); PzaUi.Frame(host, W, H);
             }
             var cs = Arrange();
