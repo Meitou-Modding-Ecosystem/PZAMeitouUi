@@ -81,6 +81,10 @@ public static class PzaFit
     {
         if (w.RowWidth(list) is { } width && w.Host is { } host && Font(Resources(host), StandardFont, w.LastHeight) is { } font)
             return font.Wrap(text, width - 2);
+        // logged once per window, list and reason: a wrap by characters does not know the list's width (2026-12-21: help pages cut at the edge)
+        string why = w.Host is null ? "no host yet" : w.RowWidth(list) is null ? "the list has no drawn row" : "no font (" + string.Join(", ",
+            (Resources(w.Host)?.LoadedFiles ?? ["no resources"]).Where(f => f.Contains("font", StringComparison.OrdinalIgnoreCase) || f == "no resources")) + ")";
+        if (s_logged.Add(w.Id + "/" + list + "/wrap/" + why)) PzaUi.Log($"PZA's Meitou UI: '{w.Id}' {list}: wrapped by characters: {why}");
         return CharWrap(text, fallbackChars);
     }
 

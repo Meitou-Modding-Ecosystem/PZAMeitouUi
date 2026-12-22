@@ -69,7 +69,10 @@ public sealed class PzaFont
             // fractional-em rounding covers fonts whose bytecode fails and fall back to the auto-hinter (ume-pgs5)
             int adv = _file.Advance(glyph);
             faithful += Math.Max(MathF.Round(adv * MathF.Round(_emFaithful) / _file.UnitsPerEm), MathF.Round(adv * _emFaithful / _file.UnitsPerEm));
-            meitou += _file.Advance(_file.Glyph(cp) != 0 ? _file.Glyph(cp) : glyph) * _emMeitou / _file.UnitsPerEm;
+            float own = _file.Advance(_file.Glyph(cp) != 0 ? _file.Glyph(cp) : glyph) * _emMeitou / _file.UnitsPerEm;
+            // Meitou's own look draws kana, kanji and full-width marks from its own font, one full cell each (13 px at 1080 lines, em 14), where
+            // Kenshi's Japanese font is proportional: measured in game 2026-12-21, help lines ran under the scrollbar
+            meitou += cp >= 0x2E80 ? Math.Max(own, _emMeitou * 0.95f) : own;
         }
         return MathF.Ceiling(Math.Max(faithful * _hintSlack, meitou));
     }
@@ -187,6 +190,12 @@ public sealed class PzaFont
     {
         var dirs = loadedFiles.Where(f => f.EndsWith("fonts.xml", StringComparison.OrdinalIgnoreCase)).Reverse()
             .Select(f => Path.GetDirectoryName(f) ?? "").Where(d => d.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        // a language's own fonts.xml (<install>/locale/<code>/gui/fonts) can name a font file that only the base game's folder has (Russian:
+        // Exo2-SemiBold.ttf), and the game does not load the base fonts.xml then: look there too, last (2026-12-21: no font = wrapped by characters)
+        foreach (var d in dirs.ToList())
+            if (Path.GetFullPath(Path.Combine(d, "..", "..", "..", "..")) is var install && string.Equals(Path.GetFileName(Path.GetFullPath(Path.Combine(d, "..", "..", ".."))), "locale", StringComparison.OrdinalIgnoreCase)
+                && Path.Combine(install, "data", "gui", "fonts") is var b && Directory.Exists(b) && !dirs.Contains(b, StringComparer.OrdinalIgnoreCase))
+                dirs.Add(b);
         var key = (string.Join("|", dirs), "", resource, viewportHeight);
         if (s_fonts.TryGetValue(key, out var known)) return known;
         return s_fonts[key] = Make(dirs, resource, viewportHeight);
