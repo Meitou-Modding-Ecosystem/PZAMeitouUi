@@ -79,5 +79,9 @@ $env:PZA_KENSHI = $KenshiDir
 $a = @("--seed", $Seed, "--cases-scale", $Scale, "--report", $Out, "--commit", "$commit", "--dirty", $dirty)
 if ($Only) { $a += @("--only", $Only) }
 Push-Location $rt
-try { & dotnet exec --runtimeconfig fuzz.runtimeconfig.json fuzz.dll @a } finally { Pop-Location }
+# 2026-12-27: a memory cap (2 GB of managed memory, hex as .NET reads it). A planted bug that removed a save reader's size limit took 36.6 GB
+# and got another session's test game closed. Over the cap the harness gets an OutOfMemoryException and the target fails. A value already set wins.
+$hadLimit = $env:DOTNET_GCHeapHardLimit
+if (-not $hadLimit) { $env:DOTNET_GCHeapHardLimit = '0x80000000' }
+try { & dotnet exec --runtimeconfig fuzz.runtimeconfig.json fuzz.dll @a } finally { $env:DOTNET_GCHeapHardLimit = $hadLimit; Pop-Location }
 exit $LASTEXITCODE
