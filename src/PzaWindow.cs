@@ -4,6 +4,7 @@
 // resolution change) through the mod's own load / save callbacks (its settings). What the host gives for free (Confirmed in game 2026-11-16):
 // title-bar drag, raise, Escape, F7 with the HUD, keyboard focus and typing, tabs, lists, sliders, tick boxes, native tooltips; not modal = no pause.
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Numerics;
 using Meitou.Data.Ui;
 using Meitou.Game.Host.Input;
@@ -254,33 +255,59 @@ public sealed class PzaWindow(string id, Func<string> layoutXml, bool modal = fa
 
     /// <summary>Long text into a scrolling list (PzaLayout.HelpList / TextList): its paragraphs wrapped at the list's real row width in the real
     /// font of the player's language (PzaFont), a blank row between paragraphs kept. Before the list was first drawn, about 50 characters a row.</summary>
-    public void Paragraphs(UiBindings b, string list, string text) => Lines(b, list, PzaFit.Paragraphs(this, list, text));
+    public void Paragraphs(UiBindings b, string list, string text) => Lines(b, list, PzaFit.ParagraphsCached(this, list, text));
+
+    static readonly string[] s_indices = Enumerable.Range(0, 512).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToArray();
 
     /// <summary>A list's lines (ids "0".."n-1") and its selected line (-1 = none).</summary>
     public static void Lines(UiBindings b, string list, IEnumerable<string> lines, int selected = -1)
     {
-        b.Lists[list] = lines.Select((s, i) => Item(i.ToString(CultureInfo.InvariantCulture), s)).ToList();
+        int capacity = lines switch
+        {
+            ICollection<string> c => c.Count,
+            IReadOnlyCollection<string> rc => rc.Count,
+            _ => 0,
+        };
+        var items = capacity > 0 ? new List<UiListItem>(capacity) : new List<UiListItem>();
+        int i = 0;
+        foreach (var s in lines)
+        {
+            string id = i < s_indices.Length ? s_indices[i] : i.ToString(CultureInfo.InvariantCulture);
+            items.Add(Item(id, s));
+            i++;
+        }
+        b.Lists[list] = items;
         if (selected >= 0) b.SelectedItems[list] = selected;
     }
 
     /// <summary>A list row through whichever constructor the RUNNING Meitou has. 0.3.2: Meitou 0.21 gave UiListItem a fifth field (Colour), so
     /// `new UiListItem(id, caption)` compiled against 0.20.1 (its four-field constructor, the optional ones filled in) threw MissingMethodException
     /// on 0.21+: every window with a list (the Help pages) faulted 50 times and stayed off for the session (headless run on 0.22.1, 2026-11-19).
-    /// Here the constructor is looked up once at run time and its optional fields get their defaults.</summary>
-    public static UiListItem Item(string id, string caption)
+    /// Here the constructor is looked up and compiled once at run time, with optional fields filled from their defaults.</summary>
+    public static UiListItem Item(string id, string caption) => (s_itemFactory ??= BuildItemFactory())(id, caption);
+
+    static Func<string, string, UiListItem> BuildItemFactory()
     {
-        s_itemCtor ??= typeof(UiListItem).GetConstructors()
+        var ctor = typeof(UiListItem).GetConstructors()
             .Where(c => { var p = c.GetParameters(); return p.Length >= 2 && p[0].ParameterType == typeof(string) && p[1].ParameterType == typeof(string)
                 && p.Skip(2).All(x => x.IsOptional); })
             .OrderBy(c => c.GetParameters().Length).First();
-        var ps = s_itemCtor.GetParameters();
-        var args = new object?[ps.Length];
-        args[0] = id; args[1] = caption;
-        for (int i = 2; i < ps.Length; i++) args[i] = ps[i].HasDefaultValue ? ps[i].DefaultValue : null;
-        return (UiListItem)s_itemCtor.Invoke(args);
+        var ps = ctor.GetParameters();
+        var idParam = Expression.Parameter(typeof(string), "id");
+        var captionParam = Expression.Parameter(typeof(string), "caption");
+        var args = new Expression[ps.Length];
+        args[0] = idParam;
+        args[1] = captionParam;
+        for (int i = 2; i < ps.Length; i++)
+        {
+            var pt = ps[i].ParameterType;
+            object? def = ps[i].HasDefaultValue ? ps[i].DefaultValue : null;
+            args[i] = def is null ? Expression.Default(pt) : Expression.Convert(Expression.Constant(def), pt);
+        }
+        return Expression.Lambda<Func<string, string, UiListItem>>(Expression.New(ctor, args), idParam, captionParam).Compile();
     }
 
-    static System.Reflection.ConstructorInfo? s_itemCtor;
+    static Func<string, string, UiListItem>? s_itemFactory;
 }
 
 /// <summary>Changing a mod setting from code through its ModSettingsGroup (the Settings page shows the new value), falling back to the property when

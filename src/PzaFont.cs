@@ -39,6 +39,8 @@ public sealed class PzaFont
     public string FilePath { get; private set; } = "";
     /// <summary>The em size in pixels of the larger look (for messages).</summary>
     public float EmPixels => Math.Max(_emFaithful, _emMeitou);
+    internal (char From, string To)[]? MissingPlain;
+    internal string? RowLineHeightPx;
 
     PzaFont(PzaFontFile file, MyGuiTrueTypeFont spec, float viewportHeight)
     {
@@ -79,7 +81,13 @@ public sealed class PzaFont
 
     float Advance(int cp, float em) => MathF.Round(_file.Advance(_file.Glyph(cp)) * em / _file.UnitsPerEm);
 
-    bool Allowed(int cp) => cp == ' ' || _spec.Codes.Ranges.Any(r => cp >= r.First && cp <= r.Last);
+    bool Allowed(int cp)
+    {
+        if (cp == ' ') return true;
+        foreach (var r in _spec.Codes.Ranges)
+            if (cp >= r.First && cp <= r.Last) return true;
+        return false;
+    }
 
     /// <summary>Whether the font draws <paramref name="cp"/> (a code point outside the resource's Codes, or missing from the file, shows as a
     /// box in Kenshi's look).</summary>
@@ -158,7 +166,13 @@ public sealed class PzaFont
         for (int i = 0; i < s.Length; i++)
         {
             if (s[i] == '#' && i + 1 < s.Length && s[i + 1] == '#') { sb.Append('#'); i++; continue; }
-            if (s[i] == '#' && i + 6 < s.Length && s.AsSpan(i + 1, 6).ToString().All(Uri.IsHexDigit)) { i += 6; continue; }
+            if (s[i] == '#' && i + 6 < s.Length)
+            {
+                bool hex = true;
+                for (int k = 1; k <= 6; k++)
+                    if (!Uri.IsHexDigit(s[i + k])) { hex = false; break; }
+                if (hex) { i += 6; continue; }
+            }
             sb.Append(s[i]);
         }
         return sb.ToString();
@@ -168,6 +182,12 @@ public sealed class PzaFont
 
     static readonly Dictionary<string, PzaFontFile?> s_files = new(StringComparer.OrdinalIgnoreCase);
     static readonly Dictionary<(string, string, string, int), PzaFont?> s_fonts = [];
+    // Remember the last LoadedFiles list so repeated per-frame lookups skip path normalization and Directory.Exists.
+    static object? s_lastLoadedRef;
+    static int s_lastLoadedCount;
+    static string? s_lastLoadedTail;
+    static string s_lastDirsKey = "";
+    static List<string>? s_lastDirs;
 
     /// <summary>"ru" -> "ru_RU" and so on (Kenshi's locale folders).</summary>
     public static string? LocaleFolder(string lang) => lang switch { "ru" => "ru_RU", "zh" => "zh_CN", "ja" => "ja_JP", _ => null };
@@ -188,15 +208,43 @@ public sealed class PzaFont
     /// a locale's file after the game's own redefines the name), the font file beside it.</summary>
     public static PzaFont? FromLoaded(IEnumerable<string> loadedFiles, string resource, int viewportHeight)
     {
-        var dirs = loadedFiles.Where(f => f.EndsWith("fonts.xml", StringComparison.OrdinalIgnoreCase)).Reverse()
-            .Select(f => Path.GetDirectoryName(f) ?? "").Where(d => d.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        // a language's own fonts.xml (<install>/locale/<code>/gui/fonts) can name a font file that only the base game's folder has (Russian:
-        // Exo2-SemiBold.ttf), and the game does not load the base fonts.xml then: look there too, last (2026-12-21: no font = wrapped by characters)
-        foreach (var d in dirs.ToList())
-            if (Path.GetFullPath(Path.Combine(d, "..", "..", "..", "..")) is var install && string.Equals(Path.GetFileName(Path.GetFullPath(Path.Combine(d, "..", "..", ".."))), "locale", StringComparison.OrdinalIgnoreCase)
-                && Path.Combine(install, "data", "gui", "fonts") is var b && Directory.Exists(b) && !dirs.Contains(b, StringComparer.OrdinalIgnoreCase))
-                dirs.Add(b);
-        var key = (string.Join("|", dirs), "", resource, viewportHeight);
+        List<string> dirs;
+        string dirsKey;
+        var list = loadedFiles as IReadOnlyList<string>;
+        if (list is not null
+            && ReferenceEquals(list, s_lastLoadedRef)
+            && list.Count == s_lastLoadedCount
+            && (list.Count == 0 || ReferenceEquals(list[list.Count - 1], s_lastLoadedTail))
+            && s_lastDirs is not null)
+        {
+            dirs = s_lastDirs;
+            dirsKey = s_lastDirsKey;
+        }
+        else
+        {
+            dirs = loadedFiles.Where(f => f.EndsWith("fonts.xml", StringComparison.OrdinalIgnoreCase)).Reverse()
+                .Select(f => Path.GetDirectoryName(f) ?? "").Where(d => d.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            // a language's own fonts.xml (<install>/locale/<code>/gui/fonts) can name a font file that only the base game's folder has (Russian:
+            // Exo2-SemiBold.ttf), and the game does not load the base fonts.xml then: look there too, last (2026-12-21: no font = wrapped by characters)
+            int baseCount = dirs.Count;
+            for (int i = 0; i < baseCount; i++)
+            {
+                var d = dirs[i];
+                if (Path.GetFullPath(Path.Combine(d, "..", "..", "..", "..")) is var install && string.Equals(Path.GetFileName(Path.GetFullPath(Path.Combine(d, "..", "..", ".."))), "locale", StringComparison.OrdinalIgnoreCase)
+                    && Path.Combine(install, "data", "gui", "fonts") is var b && Directory.Exists(b) && !dirs.Contains(b, StringComparer.OrdinalIgnoreCase))
+                    dirs.Add(b);
+            }
+            dirsKey = string.Join("|", dirs);
+            if (list is not null)
+            {
+                s_lastLoadedRef = list;
+                s_lastLoadedCount = list.Count;
+                s_lastLoadedTail = list.Count > 0 ? list[list.Count - 1] : null;
+                s_lastDirsKey = dirsKey;
+                s_lastDirs = dirs;
+            }
+        }
+        var key = (dirsKey, "", resource, viewportHeight);
         if (s_fonts.TryGetValue(key, out var known)) return known;
         return s_fonts[key] = Make(dirs, resource, viewportHeight);
     }
