@@ -121,11 +121,20 @@ public sealed class PzaTinyButton(string id)
 }
 
 /// <summary>The mod's HUD extension: draws its tiny buttons (Meitou rejects two extensions with one id, so the id carries the mod's).</summary>
-public sealed class PzaHud(string modId) : IUiExtension
+public sealed class PzaHud : IUiExtension
 {
-    public string Id { get; } = "pzaui-" + new string(modId.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());
+    public string Id { get; }
+    readonly string _rootId;
+    readonly UiNode _emptyRoot;
     readonly string[] _styles = new string[14];
     string _plus = "";
+
+    public PzaHud(string modId)
+    {
+        Id = "pzaui-" + new string(modId.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());
+        _rootId = Id + ".root";
+        _emptyRoot = new UiNode(_rootId) { Placement = UiPlacement.Fill, Pickable = false };
+    }
 
     /// <summary>Layout scale from the screen height: 1080p = 1, steps of 0.25, 1 to 3 (PZA UI rules 7).</summary>
     public static float Scale(float height) => Math.Clamp(MathF.Round(height / 1080f * 4) / 4, 1, 3);
@@ -150,7 +159,9 @@ public sealed class PzaHud(string modId) : IUiExtension
 
     UiNode Build(UiFrameContext c)
     {
-        var root = new UiNode(Id + ".root") { Placement = UiPlacement.Fill, Pickable = false };
+        // Reuse an empty node when the mod registers no tiny buttons so HUD overlay frames stay allocation-free.
+        if (PzaUi.TinyButtons.Count == 0) return _emptyRoot;
+        var root = new UiNode(_rootId) { Placement = UiPlacement.Fill, Pickable = false };
         float k = Scale(c.Viewport.Height);
         bool inGame = PzaUi.InGame;   // never on the title screen
         foreach (var t in PzaUi.TinyButtons)

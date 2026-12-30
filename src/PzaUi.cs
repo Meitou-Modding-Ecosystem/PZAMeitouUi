@@ -11,6 +11,7 @@
 //   Add(window) / Add(tinyButton)   any time before or after Install.
 // Every frame (Steer prefix): the player's MyGuiScreenHost is found, our windows registered on it, their queued open / close applied, their
 // places watched and saved. Everything runs on the host thread; nothing here touches the World.
+using System.Linq.Expressions;
 using System.Numerics;
 using System.Reflection;
 using HarmonyLib;
@@ -42,7 +43,8 @@ public static class PzaUi
     public static int Height { get; private set; } = 1080;
 
     /// <summary>A text box (ours or the game's) has the keyboard: hotkeys must stand down (PZA UI rules 4).</summary>
-    public static bool Typing => (Host?.HasKeyboardFocus ?? false) || (Player is not null && Access.UiEditing is not null && (bool)Access.UiEditing.GetValue(Player)!);
+    public static bool Typing => (Host?.HasKeyboardFocus ?? false) || (Player is not null && Access.UiEditing is not null
+        && (Access.UiEditingGetter is { } eg ? eg(Player) : (bool)Access.UiEditing.GetValue(Player)!));
 
     /// <summary>A game is loaded and played: not the title screen (Meitou's main menu, PlayerInterface.TitleOpen) and the world has a player
     /// (World.Player.Exists). Until then (and on the title screen of a later session) PZA windows and tiny buttons are not shown: a window
@@ -54,7 +56,7 @@ public static class PzaUi
         {
             if (InGameOverride is { } o) return o();
             if (Player is not { } p) return true;
-            if (Access.TitleOpen?.GetValue(p) is true) return false;
+            if (Access.TitleOpenGetter is { } tg ? tg(p) : Access.TitleOpen?.GetValue(p) is true) return false;
             return Access.Session is null || Access.Session(p) is not { } s || s.World.Player.Exists;
         }
     }
@@ -164,7 +166,9 @@ public static class PzaUi
                 s_hostLogged = true;
                 Log($"PZA's Meitou UI: the player's window host is ready ({host.Registered.Count} game screens)");
             }
-            Frame(host, (int)Access.Width.GetValue(__instance)!, (int)Access.Height.GetValue(__instance)!);
+            int width = Access.WidthRef is { } wf ? wf(__instance) : (int)Access.Width.GetValue(__instance)!;
+            int height = Access.HeightRef is { } hf ? hf(__instance) : (int)Access.Height.GetValue(__instance)!;
+            Frame(host, width, height);
         }
         catch (Exception e) { Guard.Fault("library", "frame", e); }
     }
@@ -234,7 +238,9 @@ public static class Access
     public static MethodInfo Steer = null!, BindFaithfulScreen = null!, PointerDown = null!, PointerMove = null!, PointerUp = null!, UiScroll = null!;
     public static AccessTools.FieldRef<object, MyGuiScreenHost> FaithfulScreens = null!;
     public static FieldInfo Width = null!, Height = null!;
+    public static AccessTools.FieldRef<object, int>? WidthRef, HeightRef;
     public static PropertyInfo? UiEditing, TitleOpen;
+    public static Func<object, bool>? UiEditingGetter, TitleOpenGetter;
     public static PzaSessionGetter? Session;
     public static MethodInfo? SelectedIds;
 
@@ -259,12 +265,26 @@ public static class Access
         Width = AccessTools.Field(PlayerInterface, "Width")!;
         Height = AccessTools.Field(PlayerInterface, "Height")!;
         if (Width?.FieldType != typeof(int) || Height?.FieldType != typeof(int)) missing.Add("fields PlayerInterface.Width / Height");
+        else
+        {
+            WidthRef = AccessTools.FieldRefAccess<int>(PlayerInterface, "Width");
+            HeightRef = AccessTools.FieldRefAccess<int>(PlayerInterface, "Height");
+        }
         UiEditing = AccessTools.Property(PlayerInterface, "UiEditing");
+        UiEditingGetter = CompileBoolGetter(PlayerInterface, UiEditing);
         SelectedIds = AccessTools.Method(PlayerInterface, "SelectedIds", Type.EmptyTypes);
         // optional (windows show everywhere without them): the title screen and the session, for InGame
         TitleOpen = AccessTools.Property(PlayerInterface, "TitleOpen") is { PropertyType: var tt } tp && tt == typeof(bool) ? tp : null;
+        TitleOpenGetter = CompileBoolGetter(PlayerInterface, TitleOpen);
         Session = PzaSession.Bind(PlayerInterface); // a WorldSession field to 0.27.1-nightly.20261211.2, a ClientSession property after
         return missing;
+    }
+
+    static Func<object, bool>? CompileBoolGetter(Type owner, PropertyInfo? prop)
+    {
+        if (prop?.GetMethod is null || prop.PropertyType != typeof(bool)) return null;
+        var p = Expression.Parameter(typeof(object), "instance");
+        return Expression.Lambda<Func<object, bool>>(Expression.Property(Expression.Convert(p, owner), prop), p).Compile();
     }
 
     static MethodInfo Need(MethodInfo? m, string name, List<string> missing)
