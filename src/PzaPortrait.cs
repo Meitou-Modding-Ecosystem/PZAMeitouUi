@@ -15,6 +15,7 @@
 //   in the layout:  PzaLayout.Portrait("Face0", 0.03, 0.03, 0.2, 0.3)
 //   in Bind:        PzaPortrait.Face(b, "Face0", characterId);   // or PzaPortrait.Clear(b, "Face0")
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Reflection;
 using HarmonyLib;
 using Meitou.Data.Ui;
@@ -35,13 +36,17 @@ public static class PzaPortrait
 
     sealed class Wanted { public int Cell; public long LastBound; }
     static readonly Dictionary<CharacterId, Wanted> s_faces = [];
+    static readonly List<CharacterId> s_gone = [];
+    static readonly HashSet<int> s_taken = [];
     static readonly object s_lock = new();
+    static volatile int s_faceCount;
     static long s_frame;
     static int s_moves;
 
     // Meitou's members (looked up by name; internal types)
     static MethodInfo? s_gather, s_portraitKey, s_portraitSerial;
     static PropertyInfo? s_requests, s_portraitBar, s_portraitSize;
+    static Func<object, List<PortraitRequest>?>? s_requestsGetter;
     static int s_cell = 256, s_columns = 16, s_firstRecordCell = 32, s_cells = 64;
 
     /// <summary>Shows <paramref name="id"/>'s face on the ImageBox <paramref name="name"/> (made by PzaLayout.Portrait). Call it in Bind.</summary>
@@ -57,6 +62,7 @@ public static class PzaPortrait
                 if (s_faces.Count >= MaxFaces) { Clear(b, name); return; }
                 w = new Wanted { Cell = FreeCell(null) };
                 s_faces[id] = w;
+                s_faceCount = s_faces.Count;
             }
             w.LastBound = s_frame;
             cell = w.Cell;
@@ -83,15 +89,43 @@ public static class PzaPortrait
 
     static void DropOldest()
     {
-        var old = s_faces.Where(kv => s_frame - kv.Value.LastBound > 0).OrderBy(kv => kv.Value.LastBound).FirstOrDefault();
-        if (old.Value is not null) s_faces.Remove(old.Key);
+        CharacterId oldKey = default;
+        Wanted? oldVal = null;
+        foreach (var (id, w) in s_faces)
+        {
+            if (s_frame - w.LastBound <= 0) continue;
+            if (oldVal is null || w.LastBound < oldVal.LastBound)
+            {
+                oldKey = id;
+                oldVal = w;
+            }
+        }
+        if (oldVal is not null)
+        {
+            s_faces.Remove(oldKey);
+            s_faceCount = s_faces.Count;
+        }
+    }
+
+    static bool FaceUsesCell(int cell)
+    {
+        foreach (var w in s_faces.Values)
+            if (w.Cell == cell) return true;
+        return false;
+    }
+
+    static bool HasRequest(List<PortraitRequest> requests, int cell, long key)
+    {
+        for (int i = 0; i < requests.Count; i++)
+            if (requests[i].Cell == cell && requests[i].Key == key) return true;
+        return false;
     }
 
     /// <summary>The highest record cell that no request in <paramref name="taken"/> and none of our faces uses; -1 when none is free.</summary>
     static int FreeCell(HashSet<int>? taken)
     {
         for (int c = s_cells - 1; c >= s_firstRecordCell; c--)
-            if ((taken is null || !taken.Contains(c)) && !s_faces.Values.Any(w => w.Cell == c)) return c;
+            if ((taken is null || !taken.Contains(c)) && !FaceUsesCell(c)) return c;
         return -1;
     }
 
@@ -113,6 +147,12 @@ public static class PzaPortrait
             if (s_gather is null) missing.Add("GameHost.GatherPortraitKeys (or the character feed's)");
             if (s_portraitKey is null) missing.Add("GameHost.PortraitKey (or the character feed's)");
             if (s_requests?.PropertyType != typeof(List<PortraitRequest>)) missing.Add("CharacterRenderer.PortraitRequests");
+            else if (s_requests.GetMethod is not null)
+            {
+                var p = Expression.Parameter(typeof(object), "characters");
+                s_requestsGetter = Expression.Lambda<Func<object, List<PortraitRequest>?>>(
+                    Expression.Convert(Expression.Property(Expression.Convert(p, renderer), s_requests), typeof(List<PortraitRequest>)), p).Compile();
+            }
             s_cell = Const(renderer, "PortraitCell", 256);
             s_columns = Const(renderer, "PortraitColumns", 16);
             s_firstRecordCell = Const(renderer, "LivePortraitCells", 32);
@@ -142,7 +182,10 @@ public static class PzaPortrait
 
     static void GatherPrefix(object __instance, object? characters)
     {
-        if (characters is null || s_requests?.GetValue(characters) is not List<PortraitRequest> requests) return;
+        // Fast path when no mod faces are active: avoid reading PortraitRequests, allocating lambdas, or locking.
+        if (s_faceCount == 0 || characters is null) return;
+        var requests = s_requestsGetter is { } g ? g(characters) : s_requests?.GetValue(characters) as List<PortraitRequest>;
+        if (requests is null) return;
         try
         {
             // the key's owner: the patched instance when it holds the method (either layout), else reached from the game host
@@ -163,25 +206,33 @@ public static class PzaPortrait
         lock (s_lock)
         {
             s_frame++;
-            foreach (var gone in s_faces.Where(kv => s_frame - kv.Value.LastBound > KeepFrames).Select(kv => kv.Key).ToList()) s_faces.Remove(gone);
+            if (s_faces.Count == 0) return;
+            s_gone.Clear();
+            foreach (var (id, w) in s_faces)
+                if (s_frame - w.LastBound > KeepFrames) s_gone.Add(id);
+            if (s_gone.Count > 0)
+            {
+                for (int i = 0; i < s_gone.Count; i++) s_faces.Remove(s_gone[i]);
+                s_faceCount = s_faces.Count;
+            }
             if (s_faces.Count == 0 || Guard.Dead("faces")) return;
             // a frame's requests can be gathered twice (both host paths); ours are added once
-            var taken = new HashSet<int>();
-            foreach (var r in requests) taken.Add(r.Cell);
+            s_taken.Clear();
+            for (int i = 0; i < requests.Count; i++) s_taken.Add(requests[i].Cell);
             foreach (var (id, w) in s_faces)
             {
                 long k = key(id);
-                if (requests.Any(r => r.Cell == w.Cell && r.Key == k)) continue;
-                if (w.Cell < 0 || taken.Contains(w.Cell))
+                if (HasRequest(requests, w.Cell, k)) continue;
+                if (w.Cell < 0 || s_taken.Contains(w.Cell))
                 {
                     int was = w.Cell;
                     w.Cell = -1;
-                    w.Cell = FreeCell(taken);
+                    w.Cell = FreeCell(s_taken);
                     if (s_moves++ < 5) PzaUi.Log($"PZA's Meitou UI: a face moved from atlas cell {was} to {w.Cell} (the old one is in use)");
                     if (w.Cell < 0) continue;
                 }
                 requests.Add(new PortraitRequest(k, w.Cell, serial(id)));
-                taken.Add(w.Cell);
+                s_taken.Add(w.Cell);
             }
             if (s_logged++ == 0) PzaUi.Log($"PZA's Meitou UI: first face request ({s_faces.Count} face(s), cells {string.Join(",", s_faces.Values.Select(v => v.Cell.ToString(CultureInfo.InvariantCulture)))})");
         }
@@ -191,5 +242,5 @@ public static class PzaPortrait
     public static int CellOf(CharacterId id) { lock (s_lock) return s_faces.TryGetValue(id, out var w) ? w.Cell : -1; }
 
     /// <summary>For the offline check: forget every face.</summary>
-    public static void Reset() { lock (s_lock) { s_faces.Clear(); s_frame = 0; } }
+    public static void Reset() { lock (s_lock) { s_faces.Clear(); s_faceCount = 0; s_frame = 0; } }
 }
